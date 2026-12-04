@@ -17,6 +17,7 @@ import android.util.Base64;
 import android.view.WindowManager;
 import android.webkit.*;
 import android.widget.Toast;
+import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONArray;
@@ -37,6 +38,8 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> chooser;
     private PermissionRequest pendingPerm;
     private OutputStream dl;
+    private OutputStream shareOut;
+    private File shareFile;
     private String dlName;
     private File dlTemp;
     private static final int REQ_FILE = 11, REQ_MIC = 12, REQ_MEDIA = 13;
@@ -52,12 +55,49 @@ public class MainActivity extends Activity {
             try { if (dl != null) dl.write(Base64.decode(b64, Base64.DEFAULT)); } catch (Exception e) { dl = null; }
         }
         @JavascriptInterface public void finish() { end(true); }
+        @JavascriptInterface public void shareBegin(String name) {
+            try {
+                File d = new File(getCacheDir(), "share"); d.mkdirs();
+                File[] old = d.listFiles(); if (old != null) for (File o : old) o.delete();
+                shareFile = new File(d, name.replaceAll("[^A-Za-z0-9._-]", "_"));
+                shareOut = new FileOutputStream(shareFile);
+            } catch (Exception e) { shareOut = null; }
+        }
+        @JavascriptInterface public void shareChunk(String b64) {
+            try { if (shareOut != null) shareOut.write(Base64.decode(b64, Base64.DEFAULT)); } catch (Exception e) { shareOut = null; }
+        }
+        @JavascriptInterface public void shareEnd(final String mime, final String pkg) {
+            try { if (shareOut != null) shareOut.close(); } catch (Exception ignored) {}
+            final boolean ok = shareOut != null; shareOut = null; final File f = shareFile;
+            runOnUiThread(() -> {
+                if (!ok || f == null) { Toast.makeText(MainActivity.this, "Paylaşılamadı", Toast.LENGTH_LONG).show(); return; }
+                try {
+                    Uri u = FileProvider.getUriForFile(MainActivity.this, "io.vidstudio.app.files", f);
+                    Intent i = new Intent(Intent.ACTION_SEND);
+                    i.setType(mime); i.putExtra(Intent.EXTRA_STREAM, u);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (pkg != null && !pkg.isEmpty()) { i.setPackage(pkg); startActivity(i); }
+                    else startActivity(Intent.createChooser(i, f.getName()));
+                } catch (android.content.ActivityNotFoundException e) {
+                    Toast.makeText(MainActivity.this, "Uygulama yüklü değil", Toast.LENGTH_LONG).show();
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "Paylaşılamadı", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
         @JavascriptInterface public void fail() { end(false); }
     }
 
 
     /** Bridge: lists the videos / music on the phone (after the user allowed it). */
     class MediaBridge {
+        @JavascriptInterface public void fullscreen(final boolean on, final boolean landscape) {
+            runOnUiThread(() -> {
+                setRequestedOrientation(on && landscape ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                android.view.View d = getWindow().getDecorView();
+                d.setSystemUiVisibility(on ? (android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION) : android.view.View.SYSTEM_UI_FLAG_VISIBLE);
+            });
+        }
         @JavascriptInterface public void request(final String kind) {
             runOnUiThread(() -> {
                 String perm = permFor(kind);
@@ -180,6 +220,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         web = new WebView(this);
+        web.setBackgroundColor(0xFFF4F0FF);
         setContentView(web);
         final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
@@ -241,7 +282,7 @@ public class MainActivity extends Activity {
 
     /** Back button: go to the app's home screen first, leave the app only from there. */
     @Override public void onBackPressed() {
-        web.evaluateJavascript("(function(){const h=document.getElementById('home');if(h&&!h.hidden)return 'exit';const b=document.getElementById('gohome');if(b&&b.offsetParent){b.click();return 'ok'}return 'exit'})()", v -> {
+        web.evaluateJavascript("(function(){const fs=document.querySelector('#pstage.full');if(fs){document.getElementById('pfsx').click();return 'ok'}const h=document.getElementById('home');if(h&&!h.hidden)return 'exit';const o=[...document.querySelectorAll('[data-back]')].filter(b=>b.offsetParent&&!b.disabled);if(o.length){o[o.length-1].click();return 'ok'}const b=document.getElementById('gohome');if(b&&b.offsetParent){b.click();return 'ok'}return 'exit'})()", v -> {
             if (v != null && v.contains("exit")) finish();
         });
     }
