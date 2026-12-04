@@ -8,6 +8,11 @@ import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -90,6 +95,80 @@ public class MainActivity extends Activity {
 
 
     /** Bridge: lists the videos / music on the phone (after the user allowed it). */
+    class AudioBridge {
+        AudioTrack track;
+        String kind(int t) {
+            switch (t) {
+                case AudioDeviceInfo.TYPE_BUILTIN_MIC: return "mic";
+                case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER: return "speaker";
+                case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE: return "earpiece";
+                case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+                case AudioDeviceInfo.TYPE_WIRED_HEADPHONES: return "wired";
+                case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+                case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                case 26: case 27: return "bt";
+                case AudioDeviceInfo.TYPE_USB_DEVICE:
+                case AudioDeviceInfo.TYPE_USB_HEADSET: return "usb";
+                default: return "";
+            }
+        }
+        JSONArray list(int flag) throws Exception {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            JSONArray a = new JSONArray();
+            for (AudioDeviceInfo d : am.getDevices(flag)) {
+                String k = kind(d.getType());
+                if (k.length() == 0) continue;
+                if (flag == AudioManager.GET_DEVICES_OUTPUTS && d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) continue;
+                JSONObject o = new JSONObject();
+                o.put("id", d.getId()); o.put("kind", k);
+                CharSequence n = d.getProductName();
+                o.put("name", n == null ? "" : n.toString());
+                a.put(o);
+            }
+            return a;
+        }
+        @JavascriptInterface public String devices() {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("in", list(AudioManager.GET_DEVICES_INPUTS));
+                o.put("out", list(AudioManager.GET_DEVICES_OUTPUTS));
+                return o.toString();
+            } catch (Exception e) { return "{\"in\":[],\"out\":[]}"; }
+        }
+        @JavascriptInterface public synchronized boolean start(int rate, int id) {
+            stop();
+            try {
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                AudioDeviceInfo dev = null;
+                for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) if (d.getId() == id) dev = d;
+                if (dev == null) return false;
+                int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                AudioTrack.Builder b = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setBufferSizeInBytes(Math.max(min * 2, 8192))
+                    .setTransferMode(AudioTrack.MODE_STREAM);
+                if (Build.VERSION.SDK_INT >= 26) b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
+                track = b.build();
+                track.setPreferredDevice(dev);
+                track.play();
+                return true;
+            } catch (Exception e) { track = null; return false; }
+        }
+        @JavascriptInterface public void write(String b64) {
+            AudioTrack t = track;
+            if (t == null) return;
+            try {
+                byte[] x = Base64.decode(b64, Base64.NO_WRAP);
+                t.write(x, 0, x.length, AudioTrack.WRITE_NON_BLOCKING);
+            } catch (Exception e) { }
+        }
+        @JavascriptInterface public synchronized void stop() {
+            AudioTrack t = track; track = null;
+            if (t != null) { try { t.stop(); } catch (Exception e) { } t.release(); }
+        }
+    }
+
     class MediaBridge {
         @JavascriptInterface public void fullscreen(final boolean on, final boolean landscape) {
             runOnUiThread(() -> {
@@ -229,6 +308,7 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false); s.setAllowContentAccess(true);
         web.addJavascriptInterface(new Bridge(), "AndroidDL");
         web.addJavascriptInterface(new MediaBridge(), "AndroidMedia");
+        web.addJavascriptInterface(new AudioBridge(), "AndroidAudio");
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
